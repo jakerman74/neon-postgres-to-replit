@@ -1,5 +1,6 @@
 import { spawn } from "child_process";
 import { logger } from "./logger";
+import { sendSyncFailureAlert } from "./alert";
 
 export interface SyncStatus {
   lastRunAt: Date | null;
@@ -116,6 +117,11 @@ export async function runSync(): Promise<void> {
     syncStatus.lastRunDurationMs = durationMs;
     syncStatus.lastRunError = errorMessage;
     logger.error({ err, durationMs }, "Neon → Replit Postgres sync failed");
+    await sendSyncFailureAlert({
+      errorMessage,
+      timestamp: syncStatus.lastRunAt!,
+      durationMs,
+    });
     throw err;
   } finally {
     syncStatus.isRunning = false;
