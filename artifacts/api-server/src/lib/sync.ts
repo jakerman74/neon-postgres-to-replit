@@ -1,8 +1,5 @@
-import { exec } from "child_process";
-import { promisify } from "util";
+import { spawn } from "child_process";
 import { logger } from "./logger";
-
-const execAsync = promisify(exec);
 
 export interface SyncStatus {
   lastRunAt: Date | null;
@@ -19,6 +16,68 @@ export const syncStatus: SyncStatus = {
   lastRunError: null,
   isRunning: false,
 };
+
+function pipeSync(neonUrl: string, targetUrl: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const dump = spawn(
+      "pg_dump",
+      ["--no-owner", "--no-acl", "--clean", "--if-exists", neonUrl],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+
+    const restore = spawn(
+      "psql",
+      ["-v", "ON_ERROR_STOP=1", targetUrl],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
+
+    let dumpStderr = "";
+    let restoreStderr = "";
+
+    dump.stderr.on("data", (chunk: Buffer) => {
+      dumpStderr += chunk.toString();
+    });
+    restore.stderr.on("data", (chunk: Buffer) => {
+      restoreStderr += chunk.toString();
+    });
+
+    dump.stdout.pipe(restore.stdin);
+
+    dump.on("error", (err) => reject(new Error(`pg_dump error: ${err.message}`)));
+    restore.on("error", (err) => reject(new Error(`psql error: ${err.message}`)));
+
+    let dumpCode: number | null = null;
+    let restoreCode: number | null = null;
+
+    const checkDone = () => {
+      if (dumpCode === null || restoreCode === null) return;
+
+      if (dumpCode !== 0) {
+        reject(
+          new Error(`pg_dump exited with code ${dumpCode}. stderr: ${dumpStderr.trim()}`),
+        );
+      } else if (restoreCode !== 0) {
+        reject(
+          new Error(`psql exited with code ${restoreCode}. stderr: ${restoreStderr.trim()}`),
+        );
+      } else {
+        if (dumpStderr || restoreStderr) {
+          logger.warn({ dumpStderr: dumpStderr.trim(), restoreStderr: restoreStderr.trim() }, "Sync completed with warnings");
+        }
+        resolve();
+      }
+    };
+
+    dump.on("close", (code) => {
+      dumpCode = code ?? 1;
+      checkDone();
+    });
+    restore.on("close", (code) => {
+      restoreCode = code ?? 1;
+      checkDone();
+    });
+  });
+}
 
 export async function runSync(): Promise<void> {
   const neonUrl = process.env["NEON_DATABASE_URL"];
@@ -41,18 +100,7 @@ export async function runSync(): Promise<void> {
   logger.info("Starting Neon → Replit Postgres sync");
 
   try {
-    const dumpCmd = `pg_dump --no-owner --no-acl --clean --if-exists "${neonUrl}"`;
-    const restoreCmd = `psql "${targetUrl}"`;
-    const fullCmd = `${dumpCmd} | ${restoreCmd}`;
-
-    const { stderr } = await execAsync(fullCmd, {
-      shell: "/bin/sh",
-      maxBuffer: 100 * 1024 * 1024,
-    });
-
-    if (stderr) {
-      logger.warn({ stderr }, "Sync completed with stderr output");
-    }
+    await pipeSync(neonUrl, targetUrl);
 
     const durationMs = Date.now() - startTime;
     syncStatus.lastRunAt = new Date();
