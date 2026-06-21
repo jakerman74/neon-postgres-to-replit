@@ -2,6 +2,7 @@ import cron from "node-cron";
 import app from "./app";
 import { logger } from "./lib/logger";
 import { runSync } from "./lib/sync";
+import { parseBidirConfig, validateBidirConfig } from "./lib/bidir-sync";
 
 const rawPort = process.env["PORT"];
 
@@ -31,6 +32,26 @@ if (!process.env["NEON_DATABASE_URL"]) {
   );
 }
 
+const rawBidir = process.env["BIDIRECTIONAL_TABLES"];
+if (rawBidir) {
+  try {
+    const bidirConfigs = parseBidirConfig(rawBidir);
+    logger.info(
+      { tables: bidirConfigs.map((c) => c.table) },
+      "Bidirectional sync configured",
+    );
+    if (process.env["NEON_DATABASE_URL"]) {
+      validateBidirConfig(process.env["NEON_DATABASE_URL"], bidirConfigs).catch(
+        (err: unknown) => {
+          logger.warn({ err }, "Could not validate BIDIRECTIONAL_TABLES config against Neon schema");
+        },
+      );
+    }
+  } catch (err) {
+    logger.error({ err }, "Invalid BIDIRECTIONAL_TABLES config — bidirectional sync will be skipped");
+  }
+}
+
 app.listen(port, (err) => {
   if (err) {
     logger.error({ err }, "Error listening on port");
@@ -43,7 +64,10 @@ app.listen(port, (err) => {
   cron.schedule(
     schedule,
     () => {
-      logger.info({ schedule }, "Cron: starting scheduled Neon → Replit Postgres sync");
+      logger.info(
+        { schedule },
+        "Cron: starting scheduled Neon → Replit Postgres sync",
+      );
       runSync().catch((err: unknown) => {
         logger.error({ err }, "Cron: scheduled sync failed");
       });
@@ -51,5 +75,8 @@ app.listen(port, (err) => {
     { timezone: "UTC" },
   );
 
-  logger.info({ schedule, timezone: "UTC" }, "Neon → Replit Postgres sync cron job registered");
+  logger.info(
+    { schedule, timezone: "UTC" },
+    "Neon → Replit Postgres sync cron job registered",
+  );
 });

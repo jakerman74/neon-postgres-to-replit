@@ -12,6 +12,7 @@ _Replace the heading above with the project's name, and this line with one sente
 - Required env: `DATABASE_URL` — Replit Postgres connection string
 - Required env: `NEON_DATABASE_URL` — Neon Postgres connection string (source of truth for daily sync)
 - Optional env: `SYNC_CRON_SCHEDULE` — cron expression for sync schedule (default: `0 0 * * *` = midnight UTC)
+- Optional env: `BIDIRECTIONAL_TABLES` — JSON array of tables to sync in both directions (see below)
 
 ## Stack
 
@@ -24,16 +25,38 @@ _Replace the heading above with the project's name, and this line with one sente
 
 ## Where things live
 
-- `artifacts/api-server/src/lib/sync.ts` — sync service (pg_dump → psql, status state)
+- `artifacts/api-server/src/lib/sync.ts` — sync service (pg_dump → psql, status state, bidir orchestration)
+- `artifacts/api-server/src/lib/bidir-sync.ts` — bidirectional upsert engine (config parsing, schema validation, row-level sync)
 - `artifacts/api-server/src/routes/sync.ts` — `GET /api/sync/status`, `POST /api/sync/trigger`
 - `lib/db/src/schema/index.ts` — Drizzle schema source of truth
 
 ## Architecture decisions
 
-- Daily sync uses `pg_dump --clean --if-exists | psql` via child_process — full schema+data replace, no table-level filtering
+- Daily sync uses `pg_dump --clean --if-exists | psql` via child_process — full schema+data replace for one-way tables
+- Bidirectional tables are excluded from `pg_dump` via `--exclude-table` and synced separately via row-level upserts
+- Bidirectional upsert uses `INSERT … ON CONFLICT DO UPDATE WHERE EXCLUDED.updated_at > table.updated_at` — last-write-wins, no merge
+- Tables missing a primary key or `updated_at` column are skipped with a warning — they cannot be safely synced bidirectionally
+- Bidirectional sync failures per table are isolated — one table failing does not abort others or the overall sync
 - Sync state is held in-process memory (`syncStatus` object) — simple and sufficient for single-instance deployments
 - `SYNC_CRON_SCHEDULE` env var overrides the default midnight UTC schedule without a code change
 - Missing `NEON_DATABASE_URL` logs a startup warning but does not crash the server
+
+## BIDIRECTIONAL_TABLES format
+
+Set `BIDIRECTIONAL_TABLES` to a JSON array. Each entry is a table name with an optional `fields` list:
+
+```json
+[
+  { "table": "settings" },
+  { "table": "users", "fields": ["name", "email", "updated_at"] }
+]
+```
+
+- Omitting `fields` syncs all columns in both directions.
+- `fields` entries that don't exist in the table are silently ignored.
+- Primary key columns and `updated_at` are always included regardless of `fields`.
+- **Requirement:** each bidirectional table must have a primary key and an `updated_at` timestamp column. Tables missing either will be skipped with a log warning.
+- Deletions are **not** propagated — rows are only upserted, never deleted across databases.
 
 ## Product
 

@@ -11,6 +11,7 @@ router.get("/sync/status", (_req, res) => {
     lastRunDurationMs: syncStatus.lastRunDurationMs,
     lastRunError: syncStatus.lastRunError,
     isRunning: syncStatus.isRunning,
+    bidirectionalTables: syncStatus.bidirectionalTables,
   });
 });
 

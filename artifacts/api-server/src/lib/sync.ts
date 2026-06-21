@@ -1,6 +1,12 @@
 import { spawn } from "child_process";
 import { logger } from "./logger";
 import { sendSyncFailureAlert } from "./alert";
+import {
+  parseBidirConfig,
+  runBidirSync,
+  type BidirTableConfig,
+  type BidirTableResult,
+} from "./bidir-sync";
 
 export interface SyncStatus {
   lastRunAt: Date | null;
@@ -8,6 +14,7 @@ export interface SyncStatus {
   lastRunDurationMs: number | null;
   lastRunError: string | null;
   isRunning: boolean;
+  bidirectionalTables: BidirTableResult[];
 }
 
 export const syncStatus: SyncStatus = {
@@ -16,13 +23,30 @@ export const syncStatus: SyncStatus = {
   lastRunDurationMs: null,
   lastRunError: null,
   isRunning: false,
+  bidirectionalTables: [],
 };
 
-function pipeSync(neonUrl: string, targetUrl: string): Promise<void> {
+function pipeSync(
+  neonUrl: string,
+  targetUrl: string,
+  excludeTables: string[],
+): Promise<void> {
   return new Promise((resolve, reject) => {
+    const excludeArgs = excludeTables.flatMap((t) => [
+      "--exclude-table",
+      t,
+    ]);
+
     const dump = spawn(
       "pg_dump",
-      ["--no-owner", "--no-acl", "--clean", "--if-exists", neonUrl],
+      [
+        "--no-owner",
+        "--no-acl",
+        "--clean",
+        "--if-exists",
+        ...excludeArgs,
+        neonUrl,
+      ],
       { stdio: ["ignore", "pipe", "pipe"] },
     );
 
@@ -44,8 +68,12 @@ function pipeSync(neonUrl: string, targetUrl: string): Promise<void> {
 
     dump.stdout.pipe(restore.stdin);
 
-    dump.on("error", (err) => reject(new Error(`pg_dump error: ${err.message}`)));
-    restore.on("error", (err) => reject(new Error(`psql error: ${err.message}`)));
+    dump.on("error", (err) =>
+      reject(new Error(`pg_dump error: ${err.message}`)),
+    );
+    restore.on("error", (err) =>
+      reject(new Error(`psql error: ${err.message}`)),
+    );
 
     let dumpCode: number | null = null;
     let restoreCode: number | null = null;
@@ -55,15 +83,25 @@ function pipeSync(neonUrl: string, targetUrl: string): Promise<void> {
 
       if (dumpCode !== 0) {
         reject(
-          new Error(`pg_dump exited with code ${dumpCode}. stderr: ${dumpStderr.trim()}`),
+          new Error(
+            `pg_dump exited with code ${dumpCode}. stderr: ${dumpStderr.trim()}`,
+          ),
         );
       } else if (restoreCode !== 0) {
         reject(
-          new Error(`psql exited with code ${restoreCode}. stderr: ${restoreStderr.trim()}`),
+          new Error(
+            `psql exited with code ${restoreCode}. stderr: ${restoreStderr.trim()}`,
+          ),
         );
       } else {
         if (dumpStderr || restoreStderr) {
-          logger.warn({ dumpStderr: dumpStderr.trim(), restoreStderr: restoreStderr.trim() }, "Sync completed with warnings");
+          logger.warn(
+            {
+              dumpStderr: dumpStderr.trim(),
+              restoreStderr: restoreStderr.trim(),
+            },
+            "Sync completed with warnings",
+          );
         }
         resolve();
       }
@@ -78,6 +116,10 @@ function pipeSync(neonUrl: string, targetUrl: string): Promise<void> {
       checkDone();
     });
   });
+}
+
+export function getBidirConfigs(): BidirTableConfig[] {
+  return parseBidirConfig(process.env["BIDIRECTIONAL_TABLES"]);
 }
 
 export async function runSync(): Promise<void> {
@@ -96,19 +138,38 @@ export async function runSync(): Promise<void> {
     return;
   }
 
+  const bidirConfigs = getBidirConfigs();
+  const bidirTableNames = bidirConfigs.map((c) => c.table);
+
   syncStatus.isRunning = true;
   const startTime = Date.now();
-  logger.info("Starting Neon → Replit Postgres sync");
+  logger.info(
+    { bidirectionalTables: bidirTableNames },
+    "Starting Neon → Replit Postgres sync",
+  );
 
   try {
-    await pipeSync(neonUrl, targetUrl);
+    await pipeSync(neonUrl, targetUrl, bidirTableNames);
+
+    let bidirResults: BidirTableResult[] = [];
+    if (bidirConfigs.length > 0) {
+      logger.info(
+        { tables: bidirTableNames },
+        "Running bidirectional table sync",
+      );
+      bidirResults = await runBidirSync(neonUrl, targetUrl, bidirConfigs);
+    }
 
     const durationMs = Date.now() - startTime;
     syncStatus.lastRunAt = new Date();
     syncStatus.lastRunSuccess = true;
     syncStatus.lastRunDurationMs = durationMs;
     syncStatus.lastRunError = null;
-    logger.info({ durationMs }, "Neon → Replit Postgres sync completed successfully");
+    syncStatus.bidirectionalTables = bidirResults;
+    logger.info(
+      { durationMs, bidirectionalTables: bidirResults },
+      "Neon → Replit Postgres sync completed successfully",
+    );
   } catch (err) {
     const durationMs = Date.now() - startTime;
     const errorMessage = err instanceof Error ? err.message : String(err);
