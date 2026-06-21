@@ -1,0 +1,1 @@
+- [Artifact port registration](artifact-port-registration.md) — artifact dev ports must be added to `.replit` [[ports]] or the workflow shows openPorts:null and fails detection.

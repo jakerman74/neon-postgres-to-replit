@@ -10,6 +10,8 @@ servers:
 tags:
   - name: health
     description: Health operations
+  - name: sync
+    description: Sync operations
 paths:
   /healthz:
     get:
@@ -24,6 +26,38 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+  /sync/status:
+    get:
+      operationId: getSyncStatus
+      tags: [sync]
+      summary: Get sync status
+      description: Returns the current state of the last sync operation
+      responses:
+        "200":
+          description: Sync status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncStatus"
+  /sync/trigger:
+    post:
+      operationId: triggerSync
+      tags: [sync]
+      summary: Trigger a manual sync
+      description: Triggers a new sync operation. Returns 409 if a sync is already running.
+      responses:
+        "200":
+          description: Sync triggered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncTriggerResult"
+        "409":
+          description: Sync already in progress
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncConflict"
 components:
   schemas:
     HealthStatus:
@@ -33,4 +67,37 @@ components:
           type: string
       required:
         - status
-
+    SyncStatus:
+      type: object
+      properties:
+        lastRunAt:
+          type: ["string", "null"]
+          format: date-time
+        lastRunSuccess:
+          type: ["boolean", "null"]
+        lastRunDurationMs:
+          type: ["number", "null"]
+        lastRunError:
+          type: ["string", "null"]
+        isRunning:
+          type: boolean
+      required:
+        - isRunning
+    SyncTriggerResult:
+      type: object
+      properties:
+        message:
+          type: string
+        triggeredAt:
+          type: string
+          format: date-time
+      required:
+        - message
+        - triggeredAt
+    SyncConflict:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error
